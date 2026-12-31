@@ -476,6 +476,17 @@ export function App() {
     setTab("tracks");
   };
 
+  const handleFetchArtwork = async (album: Album) => {
+    setPlaylistStatus(`Fetching artwork for "${album.title}"...`);
+    try {
+      await client.fetchAlbumArtwork(album.id);
+      await refreshLibrary(false);
+      setPlaylistStatus(`Artwork updated for "${album.title}"`);
+    } catch (err) {
+      setPlaylistStatus(err instanceof Error ? err.message : "Artwork fetch failed");
+    }
+  };
+
   const handleShuffleAll = () => {
     if (allTracks.length === 0) return;
     setPlaySource({ kind: "all_tracks" });
@@ -722,6 +733,12 @@ export function App() {
               <button
                 key={al.id}
                 className="card"
+                title={!al.artwork_id ? "Right-click to fetch cover art from Cover Art Archive" : al.title}
+                onContextMenu={(e) => {
+                  if (al.artwork_id) return;
+                  e.preventDefault();
+                  void handleFetchArtwork(al);
+                }}
                 onClick={async () => {
                   const detail = await client.getAlbum(al.id);
                   setSelectedAlbum(detail.album || al);
@@ -770,6 +787,12 @@ export function App() {
                 <button
                   key={al.id}
                   className="card"
+                  title={!al.artwork_id ? "Right-click to fetch cover art from Cover Art Archive" : al.title}
+                  onContextMenu={(e) => {
+                    if (al.artwork_id) return;
+                    e.preventDefault();
+                    void handleFetchArtwork(al);
+                  }}
                   onClick={async () => {
                     const detail = await client.getAlbum(al.id);
                     setSelectedAlbum(detail.album || al);
