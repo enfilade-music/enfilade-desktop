@@ -314,7 +314,7 @@ export class EnfiladeClient {
       return this.request<T>(method, path, body, auth, true);
     }
     if (!resp.ok) {
-      let problem: ProblemDetails = { type: "about:blank", title: resp.statusText, status: resp.status, code: "HTTP_ERROR" };
+      let problem: ProblemDetails = { type: "about:blank", title: resp.statusText || `HTTP ${resp.status}`, status: resp.status, code: `HTTP_${resp.status}` };
       try {
         problem = (await resp.json()) as ProblemDetails;
       } catch {
