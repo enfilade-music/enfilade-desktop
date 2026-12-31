@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Album, EnfiladeClient, type Playlist, type Track } from "../api/client";
 import { PlayerEngine, type PlayerState, type QueueTrack } from "../player/engine";
 import { OfflineAudioCache } from "../player/offlineCache";
@@ -142,6 +142,12 @@ export function App() {
   const [tab, setTab] = useState<Tab>("artists");
   const [selectedAlbum, setSelectedAlbum] = useState<Album | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
+  const viewFilterRef = useRef({ selectedAlbum: false, selectedArtist: false, searchActive: false });
+  viewFilterRef.current = {
+    selectedAlbum: Boolean(selectedAlbum),
+    selectedArtist: Boolean(selectedArtist),
+    searchActive,
+  };
   const [sortMode, setSortMode] = useState<SortMode>("artist");
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [favoritePlaylistId, setFavoritePlaylistId] = useState<string | null>(null);
@@ -254,13 +260,10 @@ export function App() {
     }
   };
 
-  useEffect(() => {
-    if (!authed) return;
-    let cancelled = false;
-    setLoadingLibrary(true);
-    void (async () => {
+  const refreshLibrary = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setLoadingLibrary(true);
+    try {
       const [al, tr, pl] = await Promise.all([client.listAllAlbums(), client.listAllTracks(), client.listPlaylists()]);
-      if (cancelled) return;
       let fav = pl.items.find((p) => p.name.toLowerCase() === "favorites");
       let finalPlaylists = pl.items;
       if (!fav) {
@@ -273,22 +276,39 @@ export function App() {
         return af !== bf ? af - bf : a.name.localeCompare(b.name);
       });
       const favDetail = await client.getPlaylist(fav.id);
-      if (cancelled) return;
       setAlbums(al);
       setAllTracks(tr);
-      setTracks(tr);
+      setTracks((prev) => {
+        const f = viewFilterRef.current;
+        return f.selectedAlbum || f.selectedArtist || f.searchActive ? prev : tr;
+      });
       setPlaylists(finalPlaylists);
       setFavoritePlaylistId(fav.id);
       setFavoriteTrackIds(new Set((favDetail.items || []).map((i) => i.track_id)));
-    })()
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setLoadingLibrary(false);
-      });
-    return () => {
-      cancelled = true;
+    } catch {
+      // Keep current cached state on transient refresh failure.
+    } finally {
+      if (showSpinner) setLoadingLibrary(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    if (!authed) return;
+    void refreshLibrary(true);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshLibrary(false);
+      }
+    }, 30_000);
+    const onFocus = () => {
+      void refreshLibrary(false);
     };
-  }, [authed, client]);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [authed, refreshLibrary]);
 
   const sortedAlbums = useMemo(() => {
     const copy = [...albums];
@@ -593,6 +613,9 @@ export function App() {
         </button>
         <button className="shuffle-btn" disabled={allTracks.length === 0} onClick={handleShuffleAll}>
           Shuffle All
+        </button>
+        <button className="ghost" disabled={loadingLibrary} onClick={() => void refreshLibrary(true)}>
+          {loadingLibrary ? "Syncing..." : "Refresh"}
         </button>
         <button
           className="ghost bottom"
