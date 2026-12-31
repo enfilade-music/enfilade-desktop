@@ -367,8 +367,10 @@ export class EnfiladeClient {
           body: JSON.stringify({ refresh_token: this.refreshToken }),
         });
         if (!resp.ok) {
-          this.clearTokens();
-          this.onTokensChanged?.({ accessToken: "", refreshToken: "" });
+          if (resp.status === 401 || resp.status === 403) {
+            this.clearTokens();
+            this.onTokensChanged?.({ accessToken: "", refreshToken: "" });
+          }
           return false;
         }
         const data = (await resp.json()) as TokenResponse;
