@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { type Album, EnfiladeClient, type Playlist, type Track } from "../api/client";
 import { PlayerEngine, type PlayerState, type QueueTrack } from "../player/engine";
+import { OfflineAudioCache } from "../player/offlineCache";
 
 type SortMode = "artist" | "title" | "album";
 type Tab = "albums" | "artists" | "tracks" | "playlists";
@@ -108,7 +109,9 @@ export function App() {
     [],
   );
   const engine = useMemo(() => new PlayerEngine(), []);
+  const offlineCache = useMemo(() => new OfflineAudioCache(), []);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const offlineBlobRef = useRef<string | null>(null);
   const activeTrackRef = useRef<string | null>(null);
   const scrobbledRef = useRef<string | null>(null);
 
@@ -141,6 +144,8 @@ export function App() {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [favoritePlaylistId, setFavoritePlaylistId] = useState<string | null>(null);
   const [favoriteTrackIds, setFavoriteTrackIds] = useState<Set<string>>(() => new Set());
+  const [downloadedIds, setDownloadedIds] = useState<Set<string>>(() => new Set());
+  const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [selectedPlaylist, setSelectedPlaylist] = useState<Playlist | null>(null);
   const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<Playlist | null>(null);
@@ -164,9 +169,20 @@ export function App() {
         activeTrackRef.current = current.id;
         void (async () => {
           try {
-            const { stream_token } = await client.issueStreamToken(current.id);
+            if (offlineBlobRef.current) {
+              URL.revokeObjectURL(offlineBlobRef.current);
+              offlineBlobRef.current = null;
+            }
+            const cachedUrl = await offlineCache.getBlobUrl(current.id);
             if (activeTrackRef.current !== current.id) return;
-            audio.src = client.streamUrl(current.id, stream_token);
+            if (cachedUrl) {
+              offlineBlobRef.current = cachedUrl;
+              audio.src = cachedUrl;
+            } else {
+              const { stream_token } = await client.issueStreamToken(current.id);
+              if (activeTrackRef.current !== current.id) return;
+              audio.src = client.streamUrl(current.id, stream_token);
+            }
             await audio.play();
             engine.setStatus("playing");
           } catch (err) {
@@ -181,6 +197,35 @@ export function App() {
       }
     });
   }, [client, engine]);
+
+  useEffect(() => {
+    void offlineCache.listDownloadedIds().then(setDownloadedIds).catch(() => undefined);
+  }, [offlineCache]);
+
+  const handleToggleDownload = async (trackId: string) => {
+    if (downloadingIds.has(trackId)) return;
+    if (downloadedIds.has(trackId)) {
+      await offlineCache.delete(trackId);
+      setDownloadedIds(await offlineCache.listDownloadedIds());
+      return;
+    }
+    setDownloadingIds((prev) => new Set(prev).add(trackId));
+    try {
+      const { stream_token } = await client.issueStreamToken(trackId);
+      const resp = await fetch(client.streamUrl(trackId, stream_token));
+      if (!resp.ok) throw new Error(`Download failed (${resp.status})`);
+      await offlineCache.save(trackId, resp);
+      setDownloadedIds(await offlineCache.listDownloadedIds());
+    } catch (err) {
+      engine.setStatus("error", err instanceof Error ? err.message : "Download failed");
+    } finally {
+      setDownloadingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(trackId);
+        return next;
+      });
+    }
+  };
 
   useEffect(() => {
     if (!authed) return;
@@ -863,9 +908,19 @@ export function App() {
         <div className="controls">
           <div className="buttons">
             {current && (
-              <button className="ghost" onClick={() => void handleToggleFavorite(current.id)} aria-label="Toggle favorite">
-                {favoriteTrackIds.has(current.id) ? "♥" : "♡"}
-              </button>
+              <>
+                <button className="ghost" onClick={() => void handleToggleFavorite(current.id)} aria-label="Toggle favorite">
+                  {favoriteTrackIds.has(current.id) ? "♥" : "♡"}
+                </button>
+                <button
+                  className="ghost"
+                  disabled={downloadingIds.has(current.id)}
+                  title={downloadedIds.has(current.id) ? "Remove offline copy" : "Save for offline playback"}
+                  onClick={() => void handleToggleDownload(current.id)}
+                >
+                  {downloadingIds.has(current.id) ? "…" : downloadedIds.has(current.id) ? "✓" : "↓"}
+                </button>
+              </>
             )}
             <button className={player.repeatMode !== "off" ? "chip active" : "chip"} onClick={() => engine.cycleRepeatMode()}>
               Repeat: {player.repeatMode === "off" ? "Off" : player.repeatMode === "all" ? "All" : "One"}
