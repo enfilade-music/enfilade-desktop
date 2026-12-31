@@ -233,13 +233,15 @@ export class EnfiladeClient {
     return `${this.baseUrl}/api/v1/tracks/${encodeURIComponent(trackId)}/stream?st=${encodeURIComponent(streamToken)}&mode=direct`;
   }
 
-  recordPlaybackEvent(trackId: string, playedMs: number, positionMs: number, completed: boolean): Promise<unknown> {
-    return this.request("POST", "/api/v1/playback/events", {
+  recordPlaybackEvent(trackId: string, playedMs: number, positionMs: number, completed: boolean, startedAt?: string): Promise<unknown> {
+    const payload: Record<string, unknown> = {
       track_id: trackId,
       played_ms: Math.round(playedMs),
       position_ms: Math.round(positionMs),
       completed,
-    });
+    };
+    if (startedAt) payload.started_at = startedAt;
+    return this.request("POST", "/api/v1/playback/events", payload);
   }
 
   listPlaylists(): Promise<{ items: Playlist[] }> {

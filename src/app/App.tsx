@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { type Album, EnfiladeClient, type Playlist, type Track } from "../api/client";
 import { PlayerEngine, type PlayerState, type QueueTrack } from "../player/engine";
 import { OfflineAudioCache } from "../player/offlineCache";
+import { OfflineScrobbleQueue } from "../player/scrobbleQueue";
 
 type SortMode = "artist" | "title" | "album";
 type Tab = "albums" | "artists" | "tracks" | "playlists";
@@ -110,6 +111,7 @@ export function App() {
   );
   const engine = useMemo(() => new PlayerEngine(), []);
   const offlineCache = useMemo(() => new OfflineAudioCache(), []);
+  const scrobbleQueue = useMemo(() => new OfflineScrobbleQueue(), []);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const offlineBlobRef = useRef<string | null>(null);
   const activeTrackRef = useRef<string | null>(null);
@@ -201,6 +203,31 @@ export function App() {
   useEffect(() => {
     void offlineCache.listDownloadedIds().then(setDownloadedIds).catch(() => undefined);
   }, [offlineCache]);
+
+  const recordOrQueuePlaybackEvent = (trackId: string, playedMs: number, positionMs: number, completed: boolean) => {
+    const startedAt = new Date().toISOString();
+    void client.recordPlaybackEvent(trackId, playedMs, positionMs, completed, startedAt).catch(() => {
+      scrobbleQueue.enqueue({
+        track_id: trackId,
+        played_ms: Math.round(playedMs),
+        position_ms: Math.round(positionMs),
+        completed,
+        started_at: startedAt,
+      });
+    });
+  };
+
+  useEffect(() => {
+    if (!authed) return;
+    const flush = () => {
+      void scrobbleQueue.flush((ev) =>
+        client.recordPlaybackEvent(ev.track_id, ev.played_ms, ev.position_ms, ev.completed, ev.started_at).then(() => undefined),
+      );
+    };
+    flush();
+    window.addEventListener("online", flush);
+    return () => window.removeEventListener("online", flush);
+  }, [authed, client, scrobbleQueue]);
 
   const handleToggleDownload = async (trackId: string) => {
     if (downloadingIds.has(trackId)) return;
@@ -528,14 +555,14 @@ export function App() {
             const effectiveDur = durMs || current.durationMs;
             if (posMs >= scrobbleThresholdMs(effectiveDur)) {
               scrobbledRef.current = current.id;
-              void client.recordPlaybackEvent(current.id, posMs, posMs, false).catch(() => undefined);
+              recordOrQueuePlaybackEvent(current.id, posMs, posMs, false);
             }
           }
         }}
         onEnded={() => {
           if (current) {
             scrobbledRef.current = null;
-            void client.recordPlaybackEvent(current.id, current.durationMs, current.durationMs, true).catch(() => undefined);
+            recordOrQueuePlaybackEvent(current.id, current.durationMs, current.durationMs, true);
           }
           const repeatOne = player.repeatMode === "one";
           engine.next(true);
