@@ -5,14 +5,17 @@ export interface QueueTrack {
   artist: string;
   durationMs: number;
   codec?: string;
+  artworkId?: string;
 }
 
 export type PlaybackStatus = "idle" | "loading" | "playing" | "paused" | "error";
+export type RepeatMode = "off" | "all" | "one";
 
 export interface PlayerState {
   queue: QueueTrack[];
   currentIndex: number;
   status: PlaybackStatus;
+  repeatMode: RepeatMode;
   positionMs: number;
   durationMs: number;
   volume: number;
@@ -26,6 +29,7 @@ export class PlayerEngine {
     queue: [],
     currentIndex: -1,
     status: "idle",
+    repeatMode: "off",
     positionMs: 0,
     durationMs: 0,
     volume: 1,
@@ -76,8 +80,19 @@ export class PlayerEngine {
     this.emit();
   }
 
-  next(): boolean {
+  next(fromTrackEnd = false): boolean {
+    if (this.state.queue.length === 0 || this.state.currentIndex < 0) return false;
+    if (fromTrackEnd && this.state.repeatMode === "one") {
+      this.state = { ...this.state, status: "loading", positionMs: 0, error: undefined };
+      this.emit();
+      return true;
+    }
     if (this.state.currentIndex + 1 >= this.state.queue.length) {
+      if (this.state.repeatMode === "all") {
+        this.state = { ...this.state, currentIndex: 0, status: "loading", positionMs: 0, durationMs: this.state.queue[0].durationMs, error: undefined };
+        this.emit();
+        return true;
+      }
       this.state = { ...this.state, status: "paused", positionMs: 0 };
       this.emit();
       return false;
@@ -86,6 +101,13 @@ export class PlayerEngine {
     this.state = { ...this.state, currentIndex: i, status: "loading", positionMs: 0, durationMs: this.state.queue[i].durationMs, error: undefined };
     this.emit();
     return true;
+  }
+
+  cycleRepeatMode() {
+    const order: RepeatMode[] = ["off", "all", "one"];
+    const next = order[(order.indexOf(this.state.repeatMode) + 1) % order.length];
+    this.state = { ...this.state, repeatMode: next };
+    this.emit();
   }
 
   previous() {

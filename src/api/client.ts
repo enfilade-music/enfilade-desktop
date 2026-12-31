@@ -63,6 +63,22 @@ export interface SearchResult {
   tracks: Track[];
 }
 
+export interface PlaylistItem {
+  id: string;
+  playlist_id: string;
+  track_id: string;
+  position: number;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description?: string;
+  visibility: string;
+  item_count: number;
+  items?: PlaylistItem[];
+}
+
 export class EnfiladeClient {
   private baseUrl: string;
   private accessToken = "";
@@ -117,16 +133,92 @@ export class EnfiladeClient {
     }
   }
 
-  listAlbums(limit = 100): Promise<Page<Album>> {
-    return this.request("GET", `/api/v1/albums?limit=${limit}`);
+  listAlbums(limit = 100, cursor?: string): Promise<Page<Album>> {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (cursor) q.set("cursor", cursor);
+    return this.request("GET", `/api/v1/albums?${q.toString()}`);
+  }
+
+  async listAllAlbums(): Promise<Album[]> {
+    const seen = new Set<string>();
+    const out: Album[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 100; i++) {
+      const page = await this.listAlbums(200, cursor);
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          out.push(item);
+        }
+      }
+      if (!page.has_more || !page.next_cursor || page.next_cursor === cursor) break;
+      cursor = page.next_cursor;
+    }
+    return out;
   }
 
   getAlbum(id: string): Promise<{ album: Album; tracks: Track[] }> {
     return this.request("GET", `/api/v1/albums/${encodeURIComponent(id)}`);
   }
 
-  listTracks(limit = 100): Promise<Page<Track>> {
-    return this.request("GET", `/api/v1/tracks?limit=${limit}`);
+  listTracks(limit = 100, cursor?: string): Promise<Page<Track>> {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (cursor) q.set("cursor", cursor);
+    return this.request("GET", `/api/v1/tracks?${q.toString()}`);
+  }
+
+  async listAllTracks(): Promise<Track[]> {
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 100; i++) {
+      const page = await this.listTracks(200, cursor);
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          out.push(item);
+        }
+      }
+      if (!page.has_more || !page.next_cursor || page.next_cursor === cursor) break;
+      cursor = page.next_cursor;
+    }
+    return out;
+  }
+
+  private artworkCache = new Map<string, string>();
+  private artworkInFlight = new Map<string, Promise<string | null>>();
+
+  async fetchArtworkObjectUrl(artworkId: string): Promise<string | null> {
+    if (!artworkId) return null;
+    const cached = this.artworkCache.get(artworkId);
+    if (cached) return cached;
+    const pending = this.artworkInFlight.get(artworkId);
+    if (pending) return pending;
+
+    const task = (async () => {
+      try {
+        const headers: Record<string, string> = {};
+        if (this.accessToken) headers["Authorization"] = `Bearer ${this.accessToken}`;
+        let resp = await fetch(`${this.baseUrl}/api/v1/artwork/${encodeURIComponent(artworkId)}`, { headers });
+        if (resp.status === 401 && (await this.tryRefresh())) {
+          const retryHeaders: Record<string, string> = {};
+          if (this.accessToken) retryHeaders["Authorization"] = `Bearer ${this.accessToken}`;
+          resp = await fetch(`${this.baseUrl}/api/v1/artwork/${encodeURIComponent(artworkId)}`, { headers: retryHeaders });
+        }
+        if (!resp.ok) return null;
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        this.artworkCache.set(artworkId, url);
+        return url;
+      } catch {
+        return null;
+      } finally {
+        this.artworkInFlight.delete(artworkId);
+      }
+    })();
+
+    this.artworkInFlight.set(artworkId, task);
+    return task;
   }
 
   search(query: string): Promise<SearchResult> {
@@ -150,23 +242,55 @@ export class EnfiladeClient {
     });
   }
 
-  private async tryRefresh(): Promise<boolean> {
-    if (!this.refreshToken) return false;
-    const resp = await fetch(`${this.baseUrl}/api/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: this.refreshToken }),
-    });
-    if (!resp.ok) {
-      this.clearTokens();
-      this.onTokensChanged?.({ accessToken: "", refreshToken: "" });
-      return false;
-    }
-    const data = (await resp.json()) as TokenResponse;
-    this.accessToken = data.access_token;
-    this.refreshToken = data.refresh_token;
-    this.onTokensChanged?.({ accessToken: this.accessToken, refreshToken: this.refreshToken });
-    return true;
+  listPlaylists(): Promise<{ items: Playlist[] }> {
+    return this.request("GET", "/api/v1/playlists");
+  }
+
+  createPlaylist(name: string, description = ""): Promise<Playlist> {
+    return this.request("POST", "/api/v1/playlists", { name, description, visibility: "private" });
+  }
+
+  getPlaylist(id: string): Promise<Playlist> {
+    return this.request("GET", `/api/v1/playlists/${encodeURIComponent(id)}`);
+  }
+
+  replacePlaylistItems(id: string, trackIds: string[]): Promise<Playlist> {
+    return this.request("PUT", `/api/v1/playlists/${encodeURIComponent(id)}/items`, { track_ids: trackIds });
+  }
+
+  deletePlaylist(id: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/playlists/${encodeURIComponent(id)}`);
+  }
+
+  private refreshInFlight: Promise<boolean> | null = null;
+
+  private tryRefresh(): Promise<boolean> {
+    if (!this.refreshToken) return Promise.resolve(false);
+    if (this.refreshInFlight) return this.refreshInFlight;
+
+    this.refreshInFlight = (async () => {
+      try {
+        const resp = await fetch(`${this.baseUrl}/api/v1/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: this.refreshToken }),
+        });
+        if (!resp.ok) {
+          this.clearTokens();
+          this.onTokensChanged?.({ accessToken: "", refreshToken: "" });
+          return false;
+        }
+        const data = (await resp.json()) as TokenResponse;
+        this.accessToken = data.access_token;
+        this.refreshToken = data.refresh_token;
+        this.onTokensChanged?.({ accessToken: this.accessToken, refreshToken: this.refreshToken });
+        return true;
+      } finally {
+        this.refreshInFlight = null;
+      }
+    })();
+
+    return this.refreshInFlight;
   }
 
   private async request<T>(method: string, path: string, body?: unknown, auth = true, retried = false): Promise<T> {
