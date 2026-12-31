@@ -1259,6 +1259,31 @@ export function App() {
                 Fetch Cover Art
               </button>
             )}
+            <button
+              className="ctx-item"
+              onClick={() => {
+                const target = albumMenu.album;
+                setAlbumMenu(null);
+                const input = document.createElement("input");
+                input.type = "file";
+                input.accept = "image/jpeg,image/png,image/webp";
+                input.onchange = async () => {
+                  const file = input.files?.[0];
+                  if (!file) return;
+                  setPlaylistStatus(`Uploading cover for "${target.title}"...`);
+                  try {
+                    await client.uploadAlbumArtwork(target.id, file);
+                    await refreshLibrary(false);
+                    setPlaylistStatus(`Cover uploaded for "${target.title}"`);
+                  } catch (err) {
+                    setPlaylistStatus(err instanceof Error ? err.message : "Upload failed");
+                  }
+                };
+                input.click();
+              }}
+            >
+              Upload Cover Art...
+            </button>
           </div>
         </div>
       )}
