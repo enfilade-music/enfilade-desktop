@@ -1,11 +1,20 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type Album, EnfiladeClient, type Playlist, type Track } from "../api/client";
+import {
+  type Album,
+  EnfiladeClient,
+  type Playlist,
+  type ScanJob,
+  type ServerInfo,
+  type StorageLocation,
+  type Track,
+  type UserProfile,
+} from "../api/client";
 import { PlayerEngine, type PlayerState, type QueueTrack } from "../player/engine";
 import { OfflineAudioCache } from "../player/offlineCache";
 import { OfflineScrobbleQueue } from "../player/scrobbleQueue";
 
 type SortMode = "artist" | "title" | "album";
-type Tab = "albums" | "artists" | "tracks" | "playlists";
+type Tab = "albums" | "artists" | "tracks" | "playlists" | "admin";
 type PlaySource =
   | { kind: "all_tracks" }
   | { kind: "album"; album: Album; artistName?: string }
@@ -160,6 +169,15 @@ export function App() {
   const [playSource, setPlaySource] = useState<PlaySource | null>(null);
   const [playlistStatus, setPlaylistStatus] = useState("");
   const [albumMenu, setAlbumMenu] = useState<{ album: Album; x: number; y: number } | null>(null);
+  const [me, setMe] = useState<UserProfile | null>(null);
+  const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  const [locations, setLocations] = useState<StorageLocation[]>([]);
+  const [newLocName, setNewLocName] = useState("Main Library");
+  const [newLocPath, setNewLocPath] = useState("");
+  const [lastJob, setLastJob] = useState<ScanJob | null>(null);
+  const [newUserName, setNewUserName] = useState("");
+  const [newUserPass, setNewUserPass] = useState("");
+  const [newUserRole, setNewUserRole] = useState<"member" | "admin">("member");
 
   useEffect(() => {
     return engine.subscribe((state) => {
@@ -286,6 +304,14 @@ export function App() {
       setPlaylists(finalPlaylists);
       setFavoritePlaylistId(fav.id);
       setFavoriteTrackIds(new Set((favDetail.items || []).map((i) => i.track_id)));
+      const [profile, info, locs] = await Promise.all([
+        client.getMe().catch(() => null),
+        client.getServerInfo().catch(() => null),
+        client.listStorageLocations().catch(() => ({ items: [] })),
+      ]);
+      if (profile) setMe(profile);
+      if (info) setServerInfo(info);
+      setLocations(locs.items);
     } catch {
       // Keep current cached state on transient refresh failure.
     } finally {
@@ -477,6 +503,61 @@ export function App() {
     setTab("tracks");
   };
 
+  const pollScanJob = async (initial: ScanJob): Promise<ScanJob> => {
+    let job = initial;
+    setLastJob(job);
+    while (job.status === "running") {
+      setPlaylistStatus(`Scanning... ${job.files_scanned} (+${job.files_added} / skipped ${job.files_skipped})`);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      job = await client.getScanJob(job.id);
+      setLastJob(job);
+    }
+    return job;
+  };
+
+  const handleAddLocation = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newLocName.trim() || !newLocPath.trim()) return;
+    try {
+      const loc = await client.createLocalStorageLocation(newLocName.trim(), newLocPath.trim());
+      setNewLocPath("");
+      const initial = await client.scanStorageLocation(loc.id);
+      const job = await pollScanJob(initial);
+      setPlaylistStatus(`Scan ${job.status}: +${job.files_added} / skipped ${job.files_skipped}`);
+      await refreshLibrary(false);
+    } catch (err) {
+      setPlaylistStatus(err instanceof Error ? err.message : "Failed to add storage location");
+    }
+  };
+
+  const handleScanLocation = async (id: string) => {
+    try {
+      setPlaylistStatus("Starting scan...");
+      const initial = await client.scanStorageLocation(id);
+      const job = await pollScanJob(initial);
+      setPlaylistStatus(`Scan ${job.status}: +${job.files_added} / skipped ${job.files_skipped}`);
+      await refreshLibrary(false);
+    } catch (err) {
+      setPlaylistStatus(err instanceof Error ? err.message : "Scan failed");
+    }
+  };
+
+  const handleCreateUser = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newUserName.trim() || newUserPass.length < 8) {
+      setPlaylistStatus("Username required and password must be at least 8 characters.");
+      return;
+    }
+    try {
+      const u = await client.createUser(newUserName.trim(), newUserPass, newUserRole);
+      setNewUserName("");
+      setNewUserPass("");
+      setPlaylistStatus(`Created user "${u.username}" (${u.role})`);
+    } catch (err) {
+      setPlaylistStatus(err instanceof Error ? err.message : "Failed to create user");
+    }
+  };
+
   const handleFetchArtwork = async (album: Album) => {
     setPlaylistStatus(`Fetching artwork for "${album.title}"...`);
     try {
@@ -623,6 +704,11 @@ export function App() {
         <button className={tab === "playlists" ? "active" : ""} onClick={() => handleTabClick("playlists")}>
           Playlists <span className="count">{playlists.length}</span>
         </button>
+        {me?.role === "admin" && (
+          <button className={tab === "admin" ? "active" : ""} onClick={() => handleTabClick("admin")}>
+            Admin
+          </button>
+        )}
         <button className="shuffle-btn" disabled={allTracks.length === 0} onClick={handleShuffleAll}>
           Shuffle All
         </button>
@@ -813,6 +899,89 @@ export function App() {
               ))}
             </div>
           </div>
+        )}
+
+        {tab === "admin" && me?.role === "admin" && (
+          <section style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+            <div className="card">
+              <strong>Server Status</strong>
+              <div className="muted">
+                {serverInfo ? `${serverInfo.name} v${serverInfo.version}` : "Unavailable"}
+              </div>
+              {serverInfo && (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
+                  {Object.entries(serverInfo.features).map(([k, v]) => (
+                    <span key={k} className={v ? "chip active" : "chip"}>
+                      {k}: {v ? "on" : "off"}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h3 style={{ margin: "0 0 8px" }}>Storage & Scanning</h3>
+              <form className="search-bar" onSubmit={handleAddLocation}>
+                <input placeholder="Name" value={newLocName} onChange={(e) => setNewLocName(e.target.value)} />
+                <input placeholder="/music/path" value={newLocPath} onChange={(e) => setNewLocPath(e.target.value)} />
+                <button type="submit">Add & Scan</button>
+              </form>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {locations.map((loc) => (
+                  <div key={loc.id} className="card" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <div>
+                      <strong>{loc.name}</strong>
+                      <div className="muted">{loc.provider_type} · {loc.health_status}</div>
+                    </div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        className="ghost"
+                        onClick={async () => {
+                          try {
+                            await client.testStorageLocation(loc.id);
+                            setPlaylistStatus(`"${loc.name}" probe OK`);
+                          } catch (err) {
+                            setPlaylistStatus(err instanceof Error ? err.message : "Probe failed");
+                          }
+                        }}
+                      >
+                        Test
+                      </button>
+                      <button onClick={() => void handleScanLocation(loc.id)}>Rescan</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {lastJob && (
+                <div className="card" style={{ marginTop: 10 }}>
+                  <strong>Last Scan ({lastJob.status})</strong>
+                  <div className="muted">
+                    scanned {lastJob.files_scanned} · added {lastJob.files_added} · skipped {lastJob.files_skipped} · missing {lastJob.files_missing}
+                  </div>
+                  {lastJob.unsupported_files && lastJob.unsupported_files.length > 0 && (
+                    <ul className="muted" style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                      {lastJob.unsupported_files.map((u) => (
+                        <li key={u.object_key}>{u.object_key} — {u.reason}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h3 style={{ margin: "0 0 8px" }}>Create User</h3>
+              <form className="search-bar" onSubmit={handleCreateUser}>
+                <input placeholder="Username" value={newUserName} onChange={(e) => setNewUserName(e.target.value)} required />
+                <input type="password" placeholder="Password (min 8 chars)" value={newUserPass} onChange={(e) => setNewUserPass(e.target.value)} required />
+                <select value={newUserRole} onChange={(e) => setNewUserRole(e.target.value as "member" | "admin")}>
+                  <option value="member">member</option>
+                  <option value="admin">admin</option>
+                </select>
+                <button type="submit">Create User</button>
+              </form>
+            </div>
+          </section>
         )}
 
         {tab === "playlists" && !selectedPlaylist && (

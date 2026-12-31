@@ -79,6 +79,41 @@ export interface Playlist {
   items?: PlaylistItem[];
 }
 
+export interface UserProfile {
+  id: string;
+  username: string;
+  role: string;
+}
+
+export interface ServerInfo {
+  name: string;
+  version: string;
+  api_versions: string[];
+  features: Record<string, boolean>;
+}
+
+export interface StorageLocation {
+  id: string;
+  name: string;
+  provider_type: string;
+  health_status: string;
+  last_scan_at?: string;
+  last_error?: string;
+}
+
+export interface ScanJob {
+  id: string;
+  storage_location_id: string;
+  status: string;
+  files_scanned: number;
+  files_added: number;
+  files_updated: number;
+  files_skipped: number;
+  files_missing: number;
+  unsupported_files?: Array<{ object_key: string; reason: string }>;
+  error?: string;
+}
+
 export class EnfiladeClient {
   private baseUrl: string;
   private accessToken = "";
@@ -266,6 +301,42 @@ export class EnfiladeClient {
 
   deletePlaylist(id: string): Promise<void> {
     return this.request("DELETE", `/api/v1/playlists/${encodeURIComponent(id)}`);
+  }
+
+  getMe(): Promise<UserProfile> {
+    return this.request("GET", "/api/v1/users/me");
+  }
+
+  createUser(username: string, password: string, role: "member" | "admin"): Promise<UserProfile> {
+    return this.request("POST", "/api/v1/users", { username, password, role });
+  }
+
+  getServerInfo(): Promise<ServerInfo> {
+    return this.request("GET", "/api/v1/server/info", undefined, false);
+  }
+
+  listStorageLocations(): Promise<{ items: StorageLocation[] }> {
+    return this.request("GET", "/api/v1/storage-locations");
+  }
+
+  createLocalStorageLocation(name: string, path: string): Promise<StorageLocation> {
+    return this.request("POST", "/api/v1/storage-locations", {
+      name,
+      provider_type: "local",
+      path,
+    });
+  }
+
+  testStorageLocation(id: string): Promise<unknown> {
+    return this.request("POST", `/api/v1/storage-locations/${encodeURIComponent(id)}/test`);
+  }
+
+  scanStorageLocation(id: string): Promise<ScanJob> {
+    return this.request("POST", `/api/v1/storage-locations/${encodeURIComponent(id)}/scan`);
+  }
+
+  getScanJob(id: string): Promise<ScanJob> {
+    return this.request("GET", `/api/v1/jobs/${encodeURIComponent(id)}`);
   }
 
   private refreshInFlight: Promise<boolean> | null = null;
