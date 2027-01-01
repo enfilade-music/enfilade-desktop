@@ -299,6 +299,18 @@ export function App() {
   const refreshLibrary = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoadingLibrary(true);
     try {
+      // Load user profile & admin metadata in parallel so the Admin tab appears immediately
+      // and is not blocked by catalog/favorites loading.
+      void Promise.all([
+        client.getMe().catch(() => null),
+        client.getServerInfo().catch(() => null),
+        client.listStorageLocations().catch(() => ({ items: [] })),
+      ]).then(([profile, info, locs]) => {
+        if (profile) setMe(profile);
+        if (info) setServerInfo(info);
+        setLocations(locs.items);
+      });
+
       const [al, tr, pl] = await Promise.all([client.listAllAlbums(), client.listAllTracks(), client.listPlaylists()]);
       let fav = pl.items.find((p) => p.name.toLowerCase() === "favorites");
       let finalPlaylists = pl.items;
@@ -321,14 +333,6 @@ export function App() {
       setPlaylists(finalPlaylists);
       setFavoritePlaylistId(fav.id);
       setFavoriteTrackIds(new Set((favDetail.items || []).map((i) => i.track_id)));
-      const [profile, info, locs] = await Promise.all([
-        client.getMe().catch(() => null),
-        client.getServerInfo().catch(() => null),
-        client.listStorageLocations().catch(() => ({ items: [] })),
-      ]);
-      if (profile) setMe(profile);
-      if (info) setServerInfo(info);
-      setLocations(locs.items);
     } catch {
       // Keep current cached state on transient refresh failure.
     } finally {
