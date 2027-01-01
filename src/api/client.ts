@@ -398,7 +398,7 @@ export class EnfiladeClient {
     if (auth && this.accessToken) headers["Authorization"] = `Bearer ${this.accessToken}`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
+    const timer = setTimeout(() => controller.abort(), 60_000);
     let resp: Response;
     try {
       resp = await fetch(`${this.baseUrl}${path}`, {
@@ -407,6 +407,11 @@ export class EnfiladeClient {
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: controller.signal,
       });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new Error(`Request timed out (60s): ${method} ${path}`);
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
