@@ -360,11 +360,14 @@ export class EnfiladeClient {
     if (this.refreshInFlight) return this.refreshInFlight;
 
     this.refreshInFlight = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
       try {
         const resp = await fetch(`${this.baseUrl}/api/v1/auth/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ refresh_token: this.refreshToken }),
+          signal: controller.signal,
         });
         if (!resp.ok) {
           if (resp.status === 401 || resp.status === 403) {
@@ -378,7 +381,10 @@ export class EnfiladeClient {
         this.refreshToken = data.refresh_token;
         this.onTokensChanged?.({ accessToken: this.accessToken, refreshToken: this.refreshToken });
         return true;
+      } catch {
+        return false;
       } finally {
+        clearTimeout(timer);
         this.refreshInFlight = null;
       }
     })();
@@ -391,11 +397,19 @@ export class EnfiladeClient {
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (auth && this.accessToken) headers["Authorization"] = `Bearer ${this.accessToken}`;
 
-    const resp = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    let resp: Response;
+    try {
+      resp = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (resp.status === 401 && auth && !retried && (await this.tryRefresh())) {
       return this.request<T>(method, path, body, auth, true);

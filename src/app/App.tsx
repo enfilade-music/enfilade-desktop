@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type Album,
+  ApiError,
   EnfiladeClient,
   type Playlist,
   type ScanJob,
@@ -333,8 +334,20 @@ export function App() {
       setPlaylists(finalPlaylists);
       setFavoritePlaylistId(fav.id);
       setFavoriteTrackIds(new Set((favDetail.items || []).map((i) => i.track_id)));
-    } catch {
-      // Keep current cached state on transient refresh failure.
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        client.clearTokens();
+        localStorage.removeItem("enfilade_desktop_access");
+        localStorage.removeItem("enfilade_desktop_refresh");
+        setMe(null);
+        setAuthError("Session expired. Please sign in again.");
+        setAuthed(false);
+        return;
+      }
+      // Keep current cached state on transient refresh failure, but surface error on manual/initial load.
+      if (showSpinner) {
+        setPlaylistStatus(err instanceof Error ? `Library sync failed: ${err.message}` : "Library sync failed");
+      }
     } finally {
       if (showSpinner) setLoadingLibrary(false);
     }
